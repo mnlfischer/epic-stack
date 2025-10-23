@@ -1,17 +1,3 @@
-import {
-	FormProvider,
-	getFieldsetProps,
-	getFormProps,
-	getInputProps,
-	getTextareaProps,
-	useForm,
-	type FieldMetadata,
-} from '@conform-to/react'
-import { getZodConstraint, parseWithZod } from '@conform-to/zod'
-import { Img } from 'openimg/react'
-import { useState } from 'react'
-import { Form } from 'react-router'
-import { z } from 'zod'
 import { GeneralErrorBoundary } from '#app/components/error-boundary.tsx'
 import { floatingToolbarClassName } from '#app/components/floating-toolbar.tsx'
 import { ErrorList, Field, TextareaField } from '#app/components/forms.tsx'
@@ -21,6 +7,16 @@ import { Label } from '#app/components/ui/label.tsx'
 import { StatusButton } from '#app/components/ui/status-button.tsx'
 import { Textarea } from '#app/components/ui/textarea.tsx'
 import { cn, getNoteImgSrc, useIsPending } from '#app/utils/misc.tsx'
+import {
+	FormProvider,
+	useForm,
+	type FieldMetadata,
+} from '@conform-to/react/future'
+import { coerceFormValue } from '@conform-to/zod/v4/future'
+import { Img } from 'openimg/react'
+import { useState } from 'react'
+import { Form } from 'react-router'
+import { z } from 'zod'
 import { type Route } from './+types/notes.$noteId_.edit.ts'
 
 const titleMinLength = 1
@@ -43,12 +39,14 @@ const ImageFieldsetSchema = z.object({
 
 export type ImageFieldset = z.infer<typeof ImageFieldsetSchema>
 
-export const NoteEditorSchema = z.object({
-	id: z.string().optional(),
-	title: z.string().min(titleMinLength).max(titleMaxLength),
-	content: z.string().min(contentMinLength).max(contentMaxLength),
-	images: z.array(ImageFieldsetSchema).max(5).optional(),
-})
+export const NoteEditorSchema = coerceFormValue(
+	z.object({
+		id: z.string().optional(),
+		title: z.string().min(titleMinLength).max(titleMaxLength),
+		content: z.string().min(contentMinLength).max(contentMaxLength),
+		images: z.array(ImageFieldsetSchema).max(5),
+	}),
+)
 
 export function NoteEditor({
 	note,
@@ -59,13 +57,10 @@ export function NoteEditor({
 }) {
 	const isPending = useIsPending()
 
-	const [form, fields] = useForm({
+	const { form, fields, intent } = useForm({
 		id: 'note-editor',
-		constraint: getZodConstraint(NoteEditorSchema),
+		schema: NoteEditorSchema,
 		lastResult: actionData?.result,
-		onValidate({ formData }) {
-			return parseWithZod(formData, { schema: NoteEditorSchema })
-		},
 		defaultValue: {
 			...note,
 			images: note?.images ?? [{}],
@@ -80,7 +75,7 @@ export function NoteEditor({
 				<Form
 					method="POST"
 					className="flex h-full flex-col gap-y-4 overflow-x-hidden overflow-y-auto px-10 pt-12 pb-28"
-					{...getFormProps(form)}
+					{...form.props}
 					encType="multipart/form-data"
 				>
 					{/*
@@ -95,14 +90,20 @@ export function NoteEditor({
 							labelProps={{ children: 'Title' }}
 							inputProps={{
 								autoFocus: true,
-								...getInputProps(fields.title, { type: 'text' }),
+								id: fields.title.id,
+								name: fields.title.name,
+								defaultValue: fields.title.defaultValue,
+								'aria-describedby': fields.title.ariaDescribedBy,
 							}}
 							errors={fields.title.errors}
 						/>
 						<TextareaField
 							labelProps={{ children: 'Content' }}
 							textareaProps={{
-								...getTextareaProps(fields.content),
+								id: fields.content.id,
+								name: fields.content.name,
+								defaultValue: fields.content.defaultValue,
+								'aria-describedby': fields.content.ariaDescribedBy,
 							}}
 							errors={fields.content.errors}
 						/>
@@ -110,7 +111,7 @@ export function NoteEditor({
 							<Label>Images</Label>
 							<ul className="flex flex-col gap-4">
 								{imageList.map((imageMeta, index) => {
-									const imageMetaId = imageMeta.getFieldset().id.value
+									const imageMetaId = imageMeta.getFieldset().id.defaultValue
 									const image = note?.images.find(
 										({ id }) => id === imageMetaId,
 									)
@@ -121,10 +122,9 @@ export function NoteEditor({
 										>
 											<button
 												className="text-foreground-destructive absolute top-0 right-0"
-												{...form.remove.getButtonProps({
-													name: fields.images.name,
-													index,
-												})}
+												onClick={() =>
+													intent.remove({ name: fields.images.name, index })
+												}
 											>
 												<span aria-hidden>
 													<Icon name="cross-1" />
@@ -143,8 +143,9 @@ export function NoteEditor({
 							</ul>
 						</div>
 						<Button
+							type="button"
 							className="mt-3"
-							{...form.insert.getButtonProps({ name: fields.images.name })}
+							onClick={() => intent.insert({ name: 'images' })}
 						>
 							<span aria-hidden>
 								<Icon name="plus">Image</Icon>
@@ -155,7 +156,7 @@ export function NoteEditor({
 					<ErrorList id={form.errorId} errors={form.errors} />
 				</Form>
 				<div className={floatingToolbarClassName}>
-					<Button variant="destructive" {...form.reset.getButtonProps()}>
+					<Button variant="destructive" onClick={() => intent.reset()}>
 						Reset
 					</Button>
 					<StatusButton
@@ -180,14 +181,14 @@ function ImageChooser({
 	objectKey: string | undefined
 }) {
 	const fields = meta.getFieldset()
-	const existingImage = Boolean(fields.id.initialValue)
+	const existingImage = Boolean(fields.id.defaultValue)
 	const [previewImage, setPreviewImage] = useState<string | null>(
 		objectKey ? getNoteImgSrc(objectKey) : null,
 	)
-	const [altText, setAltText] = useState(fields.altText.initialValue ?? '')
+	const [altText, setAltText] = useState(fields.altText.defaultValue ?? '')
 
 	return (
-		<fieldset {...getFieldsetProps(meta)}>
+		<fieldset>
 			<div className="flex gap-3">
 				<div className="w-32">
 					<div className="relative size-32">
@@ -229,8 +230,12 @@ function ImageChooser({
 							)}
 							{existingImage ? (
 								<input
-									{...getInputProps(fields.id, { type: 'hidden' })}
 									key={fields.id.key}
+									id={fields.id.id}
+									name={fields.id.name}
+									defaultValue={fields.id.defaultValue}
+									aria-describedby={fields.id.ariaDescribedBy}
+									type="hidden"
 								/>
 							) : null}
 							<input
@@ -250,7 +255,11 @@ function ImageChooser({
 									}
 								}}
 								accept="image/*"
-								{...getInputProps(fields.file, { type: 'file' })}
+								type="file"
+								id={fields.file.id}
+								name={fields.file.name}
+								aria-describedby={fields.file.ariaDescribedBy}
+								defaultValue={fields.file.defaultValue}
 								key={fields.file.key}
 							/>
 						</label>
@@ -263,7 +272,10 @@ function ImageChooser({
 					<Label htmlFor={fields.altText.id}>Alt Text</Label>
 					<Textarea
 						onChange={(e) => setAltText(e.currentTarget.value)}
-						{...getTextareaProps(fields.altText)}
+						id={fields.altText.id}
+						name={fields.altText.name}
+						defaultValue={fields.altText.defaultValue}
+						aria-describedby={fields.altText.ariaDescribedBy}
 						key={fields.altText.key}
 					/>
 					<div className="min-h-[32px] px-4 pt-1 pb-3">

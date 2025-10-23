@@ -1,16 +1,12 @@
-import { parseWithZod } from '@conform-to/zod'
-import { parseFormData } from '@mjackson/form-data-parser'
-import { createId as cuid } from '@paralleldrive/cuid2'
-import { data, redirect, type ActionFunctionArgs } from 'react-router'
-import { z } from 'zod'
 import { requireUserId } from '#app/utils/auth.server.ts'
 import { prisma } from '#app/utils/db.server.ts'
 import { uploadNoteImage } from '#app/utils/storage.server.ts'
-import {
-	MAX_UPLOAD_SIZE,
-	NoteEditorSchema,
-	type ImageFieldset,
-} from './__note-editor'
+import { parseSubmission, report } from '@conform-to/react/future'
+import { formatResult } from '@conform-to/zod/v4/future'
+import { createId as cuid } from '@paralleldrive/cuid2'
+import { data, redirect, type ActionFunctionArgs } from 'react-router'
+import { z } from 'zod'
+import { NoteEditorSchema, type ImageFieldset } from './__note-editor'
 
 function imageHasFile(
 	image: ImageFieldset,
@@ -25,77 +21,75 @@ function imageHasId(
 }
 
 export async function action({ request }: ActionFunctionArgs) {
+	console.log('Note Editor Action Called')
 	const userId = await requireUserId(request)
+	const formData = await request.formData()
+	const submission = parseSubmission(formData)
+	const result = await z.safeParseAsync(NoteEditorSchema, submission.payload)
 
-	const formData = await parseFormData(request, {
-		maxFileSize: MAX_UPLOAD_SIZE,
-	})
-
-	const submission = await parseWithZod(formData, {
-		schema: NoteEditorSchema.superRefine(async (data, ctx) => {
-			if (!data.id) return
-
-			const note = await prisma.note.findUnique({
-				select: { id: true },
-				where: { id: data.id, ownerId: userId },
-			})
-			if (!note) {
-				ctx.addIssue({
-					code: z.ZodIssueCode.custom,
-					message: 'Note not found',
-				})
-			}
-		}).transform(async ({ images = [], ...data }) => {
-			const noteId = data.id ?? cuid()
-			return {
-				...data,
-				id: noteId,
-				imageUpdates: await Promise.all(
-					images.filter(imageHasId).map(async (i) => {
-						if (imageHasFile(i)) {
-							return {
-								id: i.id,
-								altText: i.altText,
-								objectKey: await uploadNoteImage(userId, noteId, i.file),
-							}
-						} else {
-							return {
-								id: i.id,
-								altText: i.altText,
-							}
-						}
-					}),
-				),
-				newImages: await Promise.all(
-					images
-						.filter(imageHasFile)
-						.filter((i) => !i.id)
-						.map(async (image) => {
-							return {
-								altText: image.altText,
-								objectKey: await uploadNoteImage(userId, noteId, image.file),
-							}
-						}),
-				),
-			}
-		}),
-		async: true,
-	})
-
-	if (submission.status !== 'success') {
+	if (!result.success) {
 		return data(
-			{ result: submission.reply() },
-			{ status: submission.status === 'error' ? 400 : 200 },
+			{
+				result: report(submission, {
+					error: formatResult(result),
+				}),
+			},
+			{ status: 400 },
 		)
 	}
 
-	const {
-		id: noteId,
-		title,
-		content,
-		imageUpdates = [],
-		newImages = [],
-	} = submission.value
+	const { id: noteId, title, content, images } = result.data
+
+	const note = await prisma.note.findUnique({
+		select: { id: true },
+		where: { id: noteId, ownerId: userId },
+	})
+
+	if (!note) {
+		return data(
+			{
+				result: report(submission, {
+					error: {
+						formErrors: ['Note not found.'],
+					},
+				}),
+			},
+			{ status: 404 },
+		)
+	}
+
+	if (!noteId) {
+		throw new Error('Note ID is required.')
+	}
+
+	const imageUpdates = await Promise.all(
+		images.filter(imageHasId).map(async (i) => {
+			if (imageHasFile(i)) {
+				return {
+					id: i.id,
+					altText: i.altText,
+					objectKey: await uploadNoteImage(userId, noteId, i.file),
+				}
+			} else {
+				return {
+					id: i.id,
+					altText: i.altText,
+				}
+			}
+		}),
+	)
+
+	const newImages = await Promise.all(
+		images
+			.filter(imageHasFile)
+			.filter((i) => !i.id)
+			.map(async (image) => {
+				return {
+					altText: image.altText,
+					objectKey: await uploadNoteImage(userId, noteId, image.file),
+				}
+			}),
+	)
 
 	const updatedNote = await prisma.note.upsert({
 		select: { id: true, owner: { select: { username: true } } },
